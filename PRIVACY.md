@@ -34,7 +34,7 @@ The extension does not use this data for advertising, profiling, credit decision
 
 Account data, preferences, selections, session fingerprints, and task state are stored locally in the browser using IndexedDB or `chrome.storage.local`. The developer does not operate a server for this extension.
 
-Profiles are shared between the custom and Following sections and do not expire automatically. Clearing one source list retains its profiles for later reuse; **清除缓存** removes all locally cached account profiles, source lists and selections while preserving active tasks, history and cooldown deadlines. Browser data controls can also remove local storage. Files exported by the user remain wherever the user saves them and are controlled by the user.
+Profiles are shared between the custom and Following sections and do not expire automatically. Clearing one source list retains its profiles for later reuse; **Clear cache** removes all locally cached account profiles, source lists and selections while preserving active tasks, history and cooldown deadlines. Browser data controls can also remove local storage. Files exported by the user remain wherever the user saves them and are controlled by the user.
 
 ### 5. Sharing and transmission
 
@@ -55,7 +55,7 @@ The extension does not ask users to provide their X password, browser cookies, a
 
 ### 9. Changes and contact
 
-Material changes to this policy will be published in this repository with an updated effective date. Questions or privacy requests may be submitted through [GitHub Issues](https://github.com/DrErwin/X-Follow-to-List/issues). Do not include private account or session information in an issue.
+Material changes to this policy will be published in this repository with an updated effective date. Questions or privacy requests may be submitted through [GitHub Issues](https://github.com/shitianyaa/X-Follow-to-List/issues). Do not include private account or session information in an issue.
 
 ### 10. Independent product notice
 
@@ -115,7 +115,7 @@ X Follow to List 是一个浏览器扩展，用于导入自定义账号名单或
 
 ### 9. 政策更新与联系方式
 
-本政策如有重大变更，将在本仓库发布并更新生效日期。如有隐私相关问题，可通过 [GitHub Issues](https://github.com/DrErwin/X-Follow-to-List/issues) 联系。请勿在问题中包含私人账号或会话信息。
+本政策如有重大变更，将在本仓库发布并更新生效日期。如有隐私相关问题，可通过 [GitHub Issues](https://github.com/shitianyaa/X-Follow-to-List/issues) 联系。请勿在问题中包含私人账号或会话信息。
 
 ### 10. 独立产品声明
 

@@ -5,6 +5,10 @@
 <h1 align="center">X Follow to List</h1>
 
 <p align="center">
+  <a href="README.en.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.md">English + 中文</a>
+</p>
+
+<p align="center">
   <strong>Import a custom account list or filter your Following, then bulk add selected accounts to an X/Twitter List</strong><br>
   Free local extension for Chrome, Edge, and other Chromium browsers. No API key, no server.
 </p>
@@ -36,7 +40,7 @@
 
 ### Download the ready-to-use package / 下载成品包
 
-1. [Download the ZIP from the latest GitHub Release](https://github.com/DrErwin/X-Follow-to-List/releases/latest/download/X-follow-to-list.zip). The SHA-256 checksum is available in the [same release](https://github.com/DrErwin/X-Follow-to-List/releases/latest/download/SHA256SUMS.txt).
+1. [Download the ZIP from the latest GitHub Release](https://github.com/shitianyaa/X-Follow-to-List/releases/latest/download/X-follow-to-list.zip). The SHA-256 checksum is available in the [same release](https://github.com/shitianyaa/X-Follow-to-List/releases/latest/download/SHA256SUMS.txt).
 2. Extract the ZIP to a permanent folder. Do not delete that folder after installation.
 3. Open your browser's extension page:
    - Chrome: `chrome://extensions/`
@@ -122,7 +126,7 @@ node --test tests/account-import.test.cjs tests/account-state.test.cjs
 
 ## Feedback / 反馈
 
-Found a problem? [Open an Issue](https://github.com/DrErwin/X-Follow-to-List/issues/new/choose) and include your browser version, extension version, page URL type, and reproduction steps. Do not include private session information.
+Found a problem? [Open an Issue](https://github.com/shitianyaa/X-Follow-to-List/issues/new/choose) and include your browser version, extension version, page URL type, and reproduction steps. Do not include private session information.
 
 X Follow to List is an independent, unofficial tool and is not affiliated with, authorized by, or endorsed by X Corp.
 
