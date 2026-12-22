@@ -1,6 +1,15 @@
 (function attachI18n(global) {
   // Keys are the original Chinese UI text. Chinese mode shows the key as is.
   const EN = {
+    "切换语言": "Switch language",
+    "跟随浏览器": "Follow browser",
+    "无法保存语言设置，请重试": "Could not save the language. Please try again.",
+    "账号查询诊断": "Account lookup diagnostics",
+    "登录已失效，请重新登录 X 并刷新页面": "Session expired. Sign in to X again and reload the page.",
+    " · 未替换原名单": " · Previous list unchanged",
+    "其他标签页已更新数据，请刷新本页后继续": "Another tab updated your data. Reload this tab to continue.",
+    "已登录 · 未检测到查询接口，解析时将尝试读取个人主页": "Signed in. No lookup detected yet. Parsing will try profile pages.",
+    "未读到账号资料，请在当前标签页点击其他账号头像，加载后再试": "No profile data found. Click another account’s avatar in this tab, wait for it to load, then try again.",
     // Panel header and notices
     "把账号名单变成你的清单": "Turn account lists into your X List",
     "清除所有来源的账号缓存和名单，保留任务及冷却": "Clear the account cache and lists for all sources. Tasks and cooldowns are kept.",
@@ -104,6 +113,7 @@
     "待开始": "Not started",
     "导入中": "Importing",
     "已暂停": "Paused",
+    "已停止": "Stopped",
     "冷却中": "Cooling down",
     "已完成": "Completed",
     "待处理": "Pending",
@@ -145,18 +155,15 @@
     "已连接当前 X 会话 · {0}": "Connected to the current X session · {0}",
     "可滚动捕获账号或解析名单": "You can scroll to capture accounts or parse a list",
     "可解析自定义名单": "You can parse a custom list",
-    "已监听页面会话，但还未得到可用于校验的会话指纹": "Listening to the page session, but no session fingerprint for validation yet",
     "已监听页面请求，请打开个人主页或 Following 页面连接会话…": "Listening to page requests. Open a profile or Following page to connect the session…",
     "正在连接 X 页面…": "Connecting to the X page…",
 
     // Toasts and confirmations
     "本地保存失败：{0}": "Could not save locally: {0}",
     "读取本地状态失败：{0}": "Could not read local state: {0}",
-    "本地状态异常，已阻止修改名单": "Local state is malformed. List changes are blocked.",
     "请先停止名单解析，再清空名单": "Stop list parsing before you clear the list.",
     "本组名单已清空，账号资料仍保留在共用缓存中": "Group list cleared. Account profiles stay in the shared cache.",
     "共用缓存已达到 5,000 个账号，请清除不需要的缓存后重试": "The shared cache reached 5,000 accounts. Clear accounts you do not need and try again.",
-    "本地状态异常，已阻止修改缓存": "Local state is malformed. Cache changes are blocked.",
     "请先停止名单解析，再清除账号": "Stop list parsing before you clear accounts.",
     "当前没有账号缓存": "No cached accounts.",
     "清除所有来源的账号缓存、名单和勾选状态？X 列表成员、当前任务、历史记录和冷却时间不受影响。": "Clear the account cache, lists, and selections for all sources? X list members, the current task, history, and cooldowns do not change.",
@@ -181,7 +188,6 @@
     "尚未取得当前 X 会话指纹，请等待页面请求完成后再继续": "No X session fingerprint yet. Wait for page requests to finish, then continue.",
     "当前 X 账号与创建任务时不同，已阻止续传": "The current X account differs from the one that created the task. Resume is blocked.",
     "任务队列校验失败，已阻止继续以避免错位添加": "Task queue validation failed. Continue is blocked to prevent adding the wrong accounts.",
-    "本地状态结构异常，已进入只读保护，请导出/清理后再开始": "Local state is malformed and is now read-only. Export or clear it before you start.",
     "请输入有效的 X 列表分享链接": "Enter a valid X list share link.",
     "请先勾选要导入的用户": "Select the users to import first.",
     "单个 X 列表最多容纳 5,000 个账号": "One X list holds at most 5,000 accounts.",
@@ -201,8 +207,7 @@
     "解析名单": "Parse list",
     "导入 TXT / CSV": "Import TXT / CSV",
     "停止解析": "Stop parsing",
-    "首次解析前，请打开任意 X 个人主页以连接账号查询。解析后在下方勾选要添加的账号。": "Before the first parse, open any X profile page to connect account lookup. After parsing, select the accounts to add below.",
-    "已连接账号查询。粘贴名单后点击“解析名单”，再在下方勾选要添加的账号。": "Account lookup connected. Paste a list, click \"Parse list\", then select accounts below.",
+    "粘贴名单或导入文件。解析成功后，在下方勾选账号。": "Paste a list or import a file. Select accounts below after parsing.",
     "CSV 引号未闭合，请检查文件格式": "Unclosed quote in CSV. Check the file format.",
     "名单过大，请使用不超过 1 MB 的文本": "The list is too large. Use text no larger than 1 MB.",
     "每次最多解析 5,000 个账号": "You can parse at most 5,000 accounts at a time.",
@@ -230,7 +235,6 @@
 
     // Lookup results from page-hook.js (MAIN world, translated where shown)
     "用户名格式无效": "Invalid username format",
-    "请先打开任意 X 个人主页，等待资料加载后再解析名单": "Open any X profile page and wait for it to load before you parse the list.",
     "尚未连接登录会话，请刷新 X 页面后打开个人主页": "No signed-in session is connected. Refresh the X page, then open a profile page.",
     "已有账号查询正在进行，请稍后重试": "An account lookup is already running. Try again later.",
     "X 暂停或拒绝了账号查询（HTTP {0}），请等待冷却后重试": "X paused or refused the account lookup (HTTP {0}). Wait for the cooldown, then try again.",
@@ -241,39 +245,87 @@
     "账号查询网络异常，请稍后重试": "Account lookup network error. Try again later."
   };
 
-  let lang = /^zh/i.test(global.navigator?.language || "") ? "zh" : "en";
+  function browserLanguage() {
+    const locale = global.chrome?.i18n?.getUILanguage?.() || global.navigator?.language || "";
+    return /^zh(?:[-_]|$)/i.test(locale) ? "zh" : "en";
+  }
+
+  let preference = "auto";
+  let lang = browserLanguage();
+
+  function setLang(value) {
+    preference = value === "zh" || value === "en" ? value : "auto";
+    lang = preference === "auto" ? browserLanguage() : preference;
+  }
 
   function t(text, ...args) {
     const template = lang === "en" && Object.prototype.hasOwnProperty.call(EN, text) ? EN[text] : text;
     return String(template).replace(/\{(\d+)\}/g, (match, i) => (i in args ? String(args[i]) : match));
   }
 
-  // Translates static text nodes and attributes of markup built from Chinese templates.
+  // Bind the original template once. Never translate user data added later.
   function translateTree(root) {
-    if (lang !== "en") return;
+    const bindings = [];
     const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const key = node.nodeValue.trim();
-      if (key && Object.prototype.hasOwnProperty.call(EN, key)) node.nodeValue = node.nodeValue.replace(key, EN[key]);
+      const original = node.nodeValue;
+      const key = original.trim();
+      if (Object.hasOwn(EN, key)) bindings.push(() => { node.nodeValue = original.replace(key, () => t(key)); });
     }
     for (const el of root.querySelectorAll("[placeholder], [title], [aria-label]")) {
       for (const attr of ["placeholder", "title", "aria-label"]) {
         const value = el.getAttribute(attr);
-        if (value && Object.prototype.hasOwnProperty.call(EN, value)) el.setAttribute(attr, EN[value]);
+        if (value && Object.hasOwn(EN, value)) bindings.push(() => el.setAttribute(attr, t(value)));
       }
+    }
+    const refresh = () => bindings.forEach(update => update());
+    refresh();
+    return refresh;
+  }
+
+  function bindLanguageSelect(select, refresh, report) {
+    const apply = (value) => {
+      const previous = lang;
+      setLang(value);
+      select.value = preference;
+      if (lang !== previous) refresh();
+    };
+    select.value = preference;
+    select.disabled = false;
+    global.chrome?.storage?.onChanged?.addListener((changes, area) => {
+      if (area === "local" && changes.uiLanguage) apply(changes.uiLanguage.newValue);
+    });
+    select.addEventListener("change", async () => {
+      const uiLanguage = select.value;
+      select.disabled = true;
+      try {
+        await global.chrome.storage.local.set({ uiLanguage });
+      } catch {
+        select.value = preference;
+        report(false);
+        return;
+      } finally {
+        select.disabled = false;
+      }
+      apply(uiLanguage);
+      report(true);
+    });
+  }
+
+  async function loadPreference() {
+    try {
+      const saved = await global.chrome?.storage?.local?.get("uiLanguage");
+      if (saved) setLang(saved.uiLanguage);
+      return true;
+    } catch {
+      return false;
     }
   }
 
-  const ready = global.chrome?.storage?.sync
-    ? global.chrome.storage.sync.get("uiLanguage").then(({ uiLanguage }) => { if (uiLanguage === "en" || uiLanguage === "zh") lang = uiLanguage; }, () => {})
-    : Promise.resolve();
-
   global.XI18n = {
-    EN,
-    t,
-    translateTree,
-    ready,
+    EN, t, translateTree, setLang, bindLanguageSelect,
+    ready: loadPreference(),
     get lang() { return lang; },
-    setLang(value) { lang = value === "zh" ? "zh" : "en"; }
+    get preference() { return preference; }
   };
 })(globalThis);

@@ -1,6 +1,5 @@
 (function installCuratorPanel() {
   const SOURCE = "x-list-curator";
-  const STORAGE_KEY = "x-list-curator-state-v1";
   const EXTENSION_VERSION = chrome.runtime.getManifest().version;
   const SOURCE_LABELS = { custom: "自定义名单", following: "关注列表", legacy: "历史缓存" };
   const t = globalThis.XI18n.t;
@@ -51,6 +50,10 @@
     cooldownTicker: 0,
     filteredUsers: [],
     sessionReady: false,
+    lookupReady: false,
+    lookupExpired: false,
+    initialized: false,
+    stale: false,
     sessionFingerprint: "",
     hookReady: false,
     persistTimer: 0,
@@ -70,6 +73,10 @@
     .xcurator-panel[hidden] { display: none; }
     .xcurator-header { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: space-between; padding: 18px 20px 14px; border-bottom: 1px solid #203730; background: linear-gradient(135deg, #14231f, #101817 68%); }
     .header-actions { display: flex; align-items: center; gap: 8px; margin-left: 12px; flex: 0 0 auto; }
+    .language-picker { position: relative; display: grid; place-items: center; color: #bde6cc; background: #1c302a; width: 30px; height: 30px; border-radius: 50%; }
+    .language-picker:hover, .language-picker:focus-within { color: #fff; background: #315246; }
+    .language-picker:focus-within { outline: 2px solid #9ae5a6; outline-offset: 2px; }
+    .language-picker select { min-width: 0; padding: 0; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
     .clear-capture { min-height: 30px; padding: 5px 9px; border: 1px solid #705541; border-radius: 8px; color: #f0c88d; background: rgba(122, 75, 38, .14); font-size: 11px; font-weight: 700; white-space: nowrap; }
     .clear-capture:hover:not(:disabled) { color: #fff1d3; border-color: #c08b57; background: rgba(151, 91, 45, .28); }
     .eyebrow { color: #a8d8b2; letter-spacing: .18em; font-size: 10px; font-weight: 700; }
@@ -93,7 +100,7 @@
     .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
     .filter-grid { display: grid; gap: 9px; }
     .metric-ranges { display: grid; gap: 7px; }
-    .metric-range { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 9px; align-items: end; padding: 8px; border: 1px solid #28453b; border-radius: 9px; background: rgba(10, 23, 19, .38); }
+    .metric-range { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 9px; align-items: end; padding: 8px; border: 1px solid #28453b; border-radius: 9px; background: rgba(10, 23, 19, .38); }
     .metric-name { padding-bottom: 7px; color: #b4cabd; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
     .metric-range label.field span { font-size: 10px; }
     .relationship-filter { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 6px 10px; border: 1px solid #315246; border-radius: 8px; color: #c8dacd; background: #12211c; font-size: 11px; cursor: pointer; }
@@ -264,7 +271,7 @@
   }
 
   function jobStatusLabel(status) {
-    return t(({ draft: "待开始", running: "导入中", paused: "已暂停", cooldown: "冷却中", completed: "已完成" }[status]) || status || "无任务");
+    return t(({ draft: "待开始", running: "导入中", paused: "已暂停", stopped: "已停止", cooldown: "冷却中", completed: "已完成" }[status]) || status || "无任务");
   }
 
   function itemStatusLabel(status) {
@@ -279,19 +286,35 @@
   }
 
   async function persistNow() {
-    if (runtime.storageCorrupt) return;
+    if (!runtime.initialized || runtime.storageCorrupt) return false;
+    clearTimeout(runtime.persistTimer);
     recomputeJobStats(state.job);
     state.job && (state.job.updatedAt = Date.now());
     try {
       await globalThis.XListStore.save(state);
+      return true;
     } catch (error) {
+      runtime.stopRequested = true;
+      if (error.code === "STALE_STATE") {
+        runtime.stale = runtime.storageCorrupt = true;
+        renderPageStatus();
+        showToast(t("其他标签页已更新数据，请刷新本页后继续"));
+        return false;
+      }
       showToast(t("本地保存失败：{0}", error?.message || "storage error"));
+      return false;
     }
   }
 
   function persistSoon() {
     clearTimeout(runtime.persistTimer);
     runtime.persistTimer = setTimeout(() => persistNow(), 180);
+  }
+
+  function guardWritable() {
+    if (!runtime.storageCorrupt) return true;
+    showToast(t(runtime.stale ? "其他标签页已更新数据，请刷新本页后继续" : "本地状态结构异常，当前仅可查看，已阻止写操作"));
+    return false;
   }
 
   function showToast(message) {
@@ -311,11 +334,23 @@
       <section class="xcurator-panel" hidden aria-label="X Following Curator">
         <header class="xcurator-header">
           <div><div class="eyebrow">X FOLLOW TO LIST · ${escapeHtml(EXTENSION_VERSION)}</div><h1>把账号名单变成你的清单</h1></div>
-          <div class="header-actions"><button class="clear-capture" data-ref="clearCaptured" data-action="clearCaptured" title="清除所有来源的账号缓存和名单，保留任务及冷却">清除缓存</button><button class="close" data-action="close" title="关闭">×</button></div>
+          <div class="header-actions">
+            <label class="language-picker" title="切换语言">
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/>
+              </svg>
+              <select data-ref="language" aria-label="切换语言">
+                <option value="auto">跟随浏览器</option>
+                <option value="zh" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+              </select>
+            </label>
+            <button class="clear-capture" data-ref="clearCaptured" data-action="clearCaptured" title="清除所有来源的账号缓存和名单，保留任务及冷却">清除缓存</button><button class="close" data-action="close" title="关闭">×</button></div>
         </header>
         <div class="xcurator-body">
           <section class="section session-section">
             <div class="status-line"><span class="dot" data-ref="sessionDot"></span><span data-ref="pageStatus">正在等待 X 页面数据…</span></div>
+            <details class="notice" data-ref="diagnostics" hidden><summary>账号查询诊断</summary><div data-ref="operations"></div></details>
             <details class="notice"><summary>操作说明与风险</summary><div>此扩展使用当前 X 网页会话发起列表操作。X 可能限制或暂停自动化行为；请仅添加你明确选择的账号。</div></details>
           </section>
           <section class="section source-section">
@@ -415,9 +450,9 @@
         state.filterDraft = { ...DEFAULT_FILTERS };
         activateSource("custom");
       },
-      onStateChange: () => {
+      onStateChange: (committed) => {
         render();
-        if (!runtime.accountImport.running && state.activeSource === "custom" && state.collections.custom.length) {
+        if (committed && !runtime.accountImport.running && state.activeSource === "custom" && state.collections.custom.length) {
           const body = refs.panel.querySelector(".xcurator-body");
           body.scrollTop += refs.accountResults.getBoundingClientRect().top - body.getBoundingClientRect().top;
         }
@@ -432,7 +467,17 @@
       mergeUsers: (users) => mergeUsers(users, "custom"),
       showToast
     });
-    globalThis.XI18n.translateTree(shadow);
+    const refreshLabels = globalThis.XI18n.translateTree(shadow);
+    refs.panel.lang = globalThis.XI18n.lang;
+    globalThis.XI18n.bindLanguageSelect(refs.language, () => {
+      refs.panel.lang = globalThis.XI18n.lang;
+      refreshLabels();
+      runtime.accountImport.refreshLanguage();
+      refs.toast.hidden = true;
+      if (runtime.initialized) render({ keepInputs: true });
+    }, saved => {
+      if (!saved) showToast(t("无法保存语言设置，请重试"));
+    });
     shadow.addEventListener("click", onClick);
     shadow.addEventListener("input", onInput);
     shadow.addEventListener("change", onChange);
@@ -483,6 +528,10 @@
     }
     const checkbox = event.target?.closest?.("input[data-user-id]");
     if (checkbox) {
+      if (!guardWritable()) {
+        checkbox.checked = !checkbox.checked;
+        return;
+      }
       const id = checkbox.dataset.userId;
       const set = selectedSet();
       checkbox.checked ? set.add(id) : set.delete(id);
@@ -544,21 +593,23 @@
     refs.matchCount.classList.toggle("pending", pending);
   }
 
-  function applyFilters() {
+  async function applyFilters() {
+    if (!guardWritable()) return;
     state.filters = normalizeFilters(state.filterDraft);
     refs.listViewport.scrollTop = 0;
-    persistNow();
+    const saved = await persistNow();
     render();
-    showToast(t("已应用筛选条件"));
+    if (saved) showToast(t("已应用筛选条件"));
   }
 
-  function clearFilters() {
+  async function clearFilters() {
+    if (!guardWritable()) return;
     state.filterDraft = { ...DEFAULT_FILTERS };
     state.filters = { ...DEFAULT_FILTERS };
     refs.listViewport.scrollTop = 0;
-    persistNow();
+    const saved = await persistNow();
     render();
-    showToast(t("已清除全部筛选条件"));
+    if (saved) showToast(t("已清除全部筛选条件"));
   }
 
   function renderList() {
@@ -566,7 +617,10 @@
     runtime.filteredUsers = filteredUsers();
     const users = runtime.filteredUsers;
     if (!users.length) {
-      refs.listViewport.innerHTML = `<div class="empty">${t(state.collections[state.activeSource].length ? "本组没有符合当前筛选条件的账号。" : state.activeSource === "custom" ? "粘贴名单并解析，结果会直接显示在这里。" : state.activeSource === "following" ? "打开自己的 Following 页面并滚动，即可在这里查看捕获的账号。" : "历史账号已归入对应来源。")}</div>`;
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = t(state.collections[state.activeSource].length ? "本组没有符合当前筛选条件的账号。" : state.activeSource === "custom" ? "粘贴名单并解析，结果会直接显示在这里。" : state.activeSource === "following" ? "打开自己的 Following 页面并滚动，即可在这里查看捕获的账号。" : "历史账号已归入对应来源。");
+      refs.listViewport.replaceChildren(empty);
       return;
     }
     const scrollTop = refs.listViewport.scrollTop;
@@ -609,10 +663,15 @@
 
   function renderPageStatus() {
     const ready = runtime.sessionReady;
-    refs.sessionDot.classList.toggle("ready", ready);
+    refs.sessionDot.classList.toggle("ready", ready && runtime.lookupReady && !runtime.stale && !runtime.storageCorrupt);
+    if (runtime.stale) {
+      refs.pageStatus.textContent = t("其他标签页已更新数据，请刷新本页后继续");
+      return;
+    }
     if (runtime.storageCorrupt) refs.pageStatus.textContent = t("本地状态结构异常，当前仅可查看，已阻止写操作");
-    else if (ready && runtime.sessionFingerprint) refs.pageStatus.textContent = t("已连接当前 X 会话 · {0}", t(isFollowingPage() ? "可滚动捕获账号或解析名单" : "可解析自定义名单"));
-    else if (ready) refs.pageStatus.textContent = t("已监听页面会话，但还未得到可用于校验的会话指纹");
+    else if (ready && runtime.lookupExpired) refs.pageStatus.textContent = t("账号查询接口已失效，请刷新页面并重新打开个人主页");
+    else if (ready && !runtime.lookupReady) refs.pageStatus.textContent = t("已登录 · 未检测到查询接口，解析时将尝试读取个人主页");
+    else if (ready) refs.pageStatus.textContent = t("已连接当前 X 会话 · {0}", t(isFollowingPage() ? "可滚动捕获账号或解析名单" : "可解析自定义名单"));
     else if (runtime.hookReady) refs.pageStatus.textContent = t("已监听页面请求，请打开个人主页或 Following 页面连接会话…");
     else refs.pageStatus.textContent = t("正在连接 X 页面…");
   }
@@ -658,18 +717,38 @@
     const history = Array.isArray(state.history) ? state.history : [];
     refs.historySection.hidden = history.length === 0;
     refs.historyCount.textContent = t("{0} 个", history.length);
-    refs.historyList.innerHTML = history.map((job) => {
+    const rows = history.map((job) => {
       recomputeJobStats(job);
-      const p = globalThis.XListJob.progress(job);
-      const failed = job.queue.filter((item) => item.status === "failed").length;
-      const listLabel = escapeHtml(job.listUrl || `list/${job.listId}`);
-      return `<article class="history-item" data-history-id="${escapeHtml(job.id)}"><strong>${jobStatusLabel(job.status)} · ${p.done}/${p.total}</strong><div class="history-meta">${listLabel} · ${t("成功 {0} · 已存在 {1} · 失败 {2}", job.successCount || 0, job.queue.filter((item) => item.status === "already_member").length, failed)}</div><div class="history-actions"><button data-action="retryHistory" data-history-id="${escapeHtml(job.id)}" ${failed ? "" : "disabled"}>${t("重试失败项")}</button><button data-action="exportHistory" data-history-id="${escapeHtml(job.id)}">${t("导出")}</button><button class="danger" data-action="deleteHistory" data-history-id="${escapeHtml(job.id)}">${t("删除")}</button></div></article>`;
-    }).join("");
+      const { done, total } = globalThis.XListJob.progress(job);
+      const row = document.createElement("article");
+      row.className = "history-item";
+      row.dataset.historyId = job.id;
+      const title = document.createElement("strong");
+      title.textContent = `${jobStatusLabel(job.status)} · ${done}/${total}`;
+      const meta = document.createElement("div");
+      meta.className = "history-meta";
+      const listLabel = job.listUrl || `list/${job.listId}`;
+      meta.textContent = `${listLabel} · ${t("成功 {0} · 已存在 {1} · 失败 {2}", job.successCount, job.alreadyCount, job.failureCount)}`;
+      const actions = document.createElement("div");
+      actions.className = "history-actions";
+      for (const [action, label] of [["retryHistory", "重试失败项"], ["exportHistory", "导出"], ["deleteHistory", "删除"]]) {
+        const button = document.createElement("button");
+        button.dataset.action = action;
+        button.textContent = t(label);
+        button.disabled = action === "retryHistory" && !job.failureCount;
+        if (action === "deleteHistory") button.className = "danger";
+        actions.append(button);
+      }
+      row.append(title, meta, actions);
+      return row;
+    });
+    refs.historyList.replaceChildren(...rows);
   }
 
-  function render() {
+  function render({ keepInputs = false } = {}) {
     renderSources();
-    renderFilters();
+    if (keepInputs) renderFilterSummary();
+    else renderFilters();
     renderPageStatus();
     renderList();
     renderSelection();
@@ -685,7 +764,7 @@
     refs.host.shadowRoot.querySelectorAll("details[data-source]").forEach((node) => { node.open = node.dataset.source === source; });
     refs.listViewport.scrollTop = 0;
     refs.panel.querySelector(".xcurator-body").scrollTop = 0;
-    persistSoon();
+    if (runtime.initialized) persistSoon();
     render();
   }
 
@@ -712,8 +791,8 @@
     window.postMessage({ source: SOURCE, kind: "CLEAR_CAPTURED_USERS" }, "*");
   }
 
-  function clearCurrentSource() {
-    if (runtime.storageCorrupt) return showToast(t("本地状态异常，已阻止修改名单"));
+  async function clearCurrentSource() {
+    if (!guardWritable()) return;
     if (runtime.accountImport?.running) return showToast(t("请先停止名单解析，再清空名单"));
     const source = state.activeSource;
     if (!state.collections[source].length) return;
@@ -721,21 +800,25 @@
     globalThis.XListAccounts.clearSource(state, source);
     if (source === "following") resetFollowingCapture();
     if (source === "custom") runtime.accountImport.reset();
-    persistNow();
+    const saved = await persistNow();
     render();
-    showToast(t("本组名单已清空，账号资料仍保留在共用缓存中"));
+    if (saved) showToast(t("本组名单已清空，账号资料仍保留在共用缓存中"));
   }
 
   function mergeUsers(incoming, source) {
-    if (runtime.storageCorrupt) return;
+    if (!runtime.initialized || runtime.storageCorrupt || !incoming?.length) return;
+    if (!source) {
+      const cached = new Set(state.users.map(user => user.id));
+      if (!incoming.some(user => cached.has(user.id))) return;
+    }
     const { overflow } = globalThis.XListAccounts.merge(state, incoming, source);
     if (overflow) showToast(t("共用缓存已达到 5,000 个账号，请清除不需要的缓存后重试"));
     persistSoon();
     if (runtime.panelOpen) render();
   }
 
-  function clearCapturedUsers() {
-    if (runtime.storageCorrupt) return showToast(t("本地状态异常，已阻止修改缓存"));
+  async function clearCapturedUsers() {
+    if (!guardWritable()) return;
     if (runtime.accountImport?.running) return showToast(t("请先停止名单解析，再清除账号"));
     if (!state.users.length) return showToast(t("当前没有账号缓存"));
     if (!window.confirm(t("清除所有来源的账号缓存、名单和勾选状态？X 列表成员、当前任务、历史记录和冷却时间不受影响。"))) return;
@@ -743,12 +826,13 @@
     runtime.accountImport.reset();
     runtime.filteredUsers = [];
     resetFollowingCapture();
-    persistNow();
+    const saved = await persistNow();
     render();
-    showToast(t("已清除全部账号缓存；任务、历史记录和冷却时间已保留"));
+    if (saved) showToast(t("已清除全部账号缓存；任务、历史记录和冷却时间已保留"));
   }
 
   function selectFiltered() {
+    if (!guardWritable()) return;
     const set = selectedSet();
     runtime.filteredUsers.forEach((user) => set.add(user.id));
     state.selectedIds = Array.from(set);
@@ -757,6 +841,7 @@
   }
 
   function clearSelection() {
+    if (!guardWritable()) return;
     const ids = new Set(state.collections[state.activeSource]);
     state.selectedIds = state.selectedIds.filter((id) => !ids.has(id));
     persistSoon();
@@ -764,6 +849,7 @@
   }
 
   function invertSelection() {
+    if (!guardWritable()) return;
     const set = selectedSet();
     runtime.filteredUsers.forEach((user) => set.has(user.id) ? set.delete(user.id) : set.add(user.id));
     state.selectedIds = Array.from(set);
@@ -793,7 +879,7 @@
     const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
     const csv = [headers.join(","), ...state.job.queue.map((item) => {
       const user = users.get(item.userId) || {};
-      return [item.userId, user.handle || "", user.name || "", item.status, item.attempts || 0, item.httpStatus || 0, item.errorCode || "", item.errorPath || "", item.responseShape || "", item.durationMs || 0, item.lastError || ""].map(csvCell).join(",");
+      return [item.userId, user.handle || "", user.name || "", item.status, item.attempts || 0, item.httpStatus || 0, item.errorCode || "", item.errorPath || "", item.responseShape || "", item.durationMs || 0, t(item.lastError || "")].map(csvCell).join(",");
     })].join("\n");
     const blob = new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -820,13 +906,14 @@
   }
 
   function importSnapshot() {
+    if (!guardWritable()) return;
     refs.snapshotInput.click();
   }
 
   function importSnapshotFile(file) {
-    if (!file) return;
+    if (!file || !guardWritable()) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const parsed = JSON.parse(String(reader.result || ""));
         const imported = parsed?.job || parsed;
@@ -838,9 +925,9 @@
         imported.queue.forEach((item) => { if (item.status === "in_flight") item.status = "retryable"; });
         state.job = imported;
         state.listUrl = imported.listUrl || state.listUrl;
-        persistNow();
+        const saved = await persistNow();
         render();
-        showToast(t("任务快照已导入，校验通过后可继续"));
+        if (saved) showToast(t("任务快照已导入，校验通过后可继续"));
       } catch (error) {
         showToast(t("任务快照导入失败：{0}", error?.message || t("格式错误")));
       }
@@ -853,7 +940,8 @@
     if (job) downloadJson(`x-list-job-${job.id}.json`, { schemaVersion: state.schemaVersion, exportedAt: Date.now(), job });
   }
 
-  function retryHistory(historyId) {
+  async function retryHistory(historyId) {
+    if (!guardWritable()) return;
     if (state.job && state.job.status !== "completed" && state.job.status !== "stopped") return showToast(t("请先暂停或归档当前任务"));
     const archived = state.history.find((entry) => entry.id === historyId);
     if (!archived) return;
@@ -878,15 +966,16 @@
       }
     });
     state.job = copy;
-    persistNow();
+    const saved = await persistNow();
     render();
-    showToast(t("失败项已复制到新任务，点击“继续”开始"));
+    if (saved) showToast(t("失败项已复制到新任务，点击“继续”开始"));
   }
 
-  function deleteHistory(historyId) {
+  async function deleteHistory(historyId) {
+    if (!guardWritable()) return;
     if (!window.confirm(t("删除这条历史任务记录？不会影响 X 列表里的已添加成员。"))) return;
     state.history = state.history.filter((entry) => entry.id !== historyId);
-    persistNow();
+    await persistNow();
     render();
   }
 
@@ -914,7 +1003,7 @@
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
         runtime.pendingAdds.delete(requestId);
-        resolve({ ok: false, retryable: true, resultKind: "failed", status: 0, message: t("页面请求超时") });
+        resolve({ ok: false, retryable: true, resultKind: "failed", status: 0, message: "页面请求超时" });
       }, 45000);
       runtime.pendingAdds.set(requestId, (result) => { clearTimeout(timeout); resolve(result); });
       window.postMessage({ source: SOURCE, kind: "ADD_MEMBER", requestId, listId, userId }, "*");
@@ -1029,6 +1118,11 @@
         item.lastAttemptAt = Date.now();
         await persistNow();
         renderJob();
+        if (runtime.stopRequested) {
+          item.status = "retryable";
+          item.attempts--;
+          break;
+        }
         const result = await addMemberViaPage(job.listId, item.userId);
         item.httpStatus = Number(result.status || 0);
         item.errorCode = String(result.errorCode || "");
@@ -1088,6 +1182,7 @@
   }
 
   async function validateJobForResume(job) {
+    if (runtime.storageCorrupt) return false;
     const parsed = parseListUrl(refs.listUrl.value || job.listUrl);
     if (!parsed || parsed.id !== String(job.listId) || parsed.id !== String(parseListUrl(job.listUrl)?.id || "")) {
       showToast(t("目标列表链接与任务不一致，请恢复原链接或先归档任务"));
@@ -1112,7 +1207,7 @@
   async function startOrResume() {
     if (runtime.accountImport?.blocked) return showToast(t("名单解析中或账号查询冷却中，请稍后再开始导入任务"));
     if (runtime.running) return;
-    if (runtime.storageCorrupt) return showToast(t("本地状态结构异常，已进入只读保护，请导出/清理后再开始"));
+    if (!guardWritable()) return;
     if (state.job && state.job.status !== "completed") return cancelBatchWaitAndResume();
     const parsed = parseListUrl(refs.listUrl.value);
     if (!parsed) return showToast(t("请输入有效的 X 列表分享链接"));
@@ -1133,30 +1228,33 @@
     cancelBatchWaitAndResume();
   }
 
-  function pauseJob() {
+  async function pauseJob() {
     if (!state.job) return;
+    if (!runtime.running && !guardWritable()) return;
     clearCooldownTimers();
     runtime.stopRequested = true;
     state.job.status = "paused";
     state.job.cooldownUntil = 0;
     state.job.cooldownReason = "";
-    persistNow();
+    await persistNow();
     renderJob();
   }
 
-  function stopJob() {
+  async function stopJob() {
     if (!state.job) return;
+    if (!runtime.running && !guardWritable()) return;
     clearCooldownTimers();
     runtime.stopRequested = true;
     state.job.status = "stopped";
     state.job.cooldownUntil = 0;
     state.job.cooldownReason = "";
-    persistNow();
+    const saved = await persistNow();
     renderJob();
-    showToast(t("任务已停止，未处理项仍保留，可稍后继续或归档"));
+    if (saved) showToast(t("任务已停止，未处理项仍保留，可稍后继续或归档"));
   }
 
-  function archiveJob() {
+  async function archiveJob() {
+    if (!guardWritable()) return;
     if (!state.job) return showToast(t("当前没有活动任务"));
     if (runtime.running) return showToast(t("请先暂停任务，再结束任务"));
     if (!window.confirm(t("结束当前任务？结束后不会自动继续，并会保存在历史任务中。"))) return;
@@ -1164,7 +1262,7 @@
     clearCooldownTimers();
     state.history = [archived, ...(state.history || [])].slice(0, 20);
     state.job = null;
-    persistNow();
+    await persistNow();
     render();
   }
 
@@ -1172,11 +1270,20 @@
     if (event.source !== window || event.data?.source !== SOURCE) return;
     const data = event.data;
     if (data.kind === "X_HOOK_READY") runtime.hookReady = true;
+    if (data.kind === "X_LOOKUP_DIAGNOSTICS" && refs.operations) {
+      refs.operations.textContent = String(data.summary || "").slice(0, 512);
+      refs.diagnostics.hidden = runtime.lookupReady || !refs.operations.textContent;
+    }
+    if (data.kind === "X_LOOKUP_READY") {
+      runtime.hookReady = true;
+      runtime.lookupReady = Boolean(data.ready);
+      runtime.lookupExpired = Boolean(data.expired);
+      if (refs.diagnostics) refs.diagnostics.hidden = runtime.lookupReady || !refs.operations.textContent;
+    }
     if (data.kind === "X_SESSION_READY") {
-      runtime.sessionReady = Boolean(data.ready || data.fingerprint);
-      runtime.sessionFingerprint = String(data.fingerprint || runtime.sessionFingerprint || "");
+      runtime.sessionReady = Boolean(data.ready && data.fingerprint);
+      runtime.sessionFingerprint = runtime.sessionReady ? String(data.fingerprint) : "";
       if (runtime.sessionFingerprint) state.sessionFingerprint = runtime.sessionFingerprint;
-      persistSoon();
       if (isBatchWaiting(state.job)) scheduleAutoResume(state.job);
     }
     if (data.kind === "X_CAPTURE_CLEARED") {
@@ -1199,15 +1306,25 @@
 
   async function init() {
     window.addEventListener("message", onMessage);
-    chrome.runtime.onMessage.addListener((message) => { if (message?.type === "TOGGLE_PANEL") runtime.panelOpen ? closePanel() : openPanel(); });
+
+    let pendingOpen = false;
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.type !== "TOGGLE_PANEL") return;
+      if (!runtime.initialized) pendingOpen = !pendingOpen;
+      else if (runtime.panelOpen) closePanel();
+      else openPanel();
+    });
     await globalThis.XI18n.ready;
     createUi();
     try {
       loadState(await globalThis.XListStore.load());
     } catch (error) {
+      runtime.storageCorrupt = true;
       showToast(t("读取本地状态失败：{0}", error?.message || "storage error"));
     }
     activateSource(state.activeSource);
+    runtime.initialized = true;
+    if (pendingOpen) openPanel();
     if (isBatchWaiting(state.job)) scheduleAutoResume(state.job);
     window.postMessage({ source: SOURCE, kind: "REQUEST_SNAPSHOT" }, "*");
   }
