@@ -3,7 +3,12 @@
   const MAX_TEXT = 1024 * 1024;
   const MAX_USERS = 5000;
   const HANDLE_RE = /^[a-zA-Z0-9_]{1,15}$/;
+  const t = (text, ...args) => global.XI18n ? global.XI18n.t(text, ...args) : String(text).replace(/\{(\d+)\}/g, (match, i) => (i in args ? String(args[i]) : match));
   const RESERVED = new Set(["home", "explore", "notifications", "messages", "settings", "i", "search", "compose", "intent", "share", "login", "logout", "signup", "tos", "privacy"]);
+
+  function parseError(key) {
+    return Object.assign(new Error(t(key)), { key });
+  }
 
   function csvRows(text) {
     const rows = [];
@@ -24,7 +29,7 @@
         }
       } else cell += char;
     }
-    if (quoted) throw new Error("CSV 引号未闭合，请检查文件格式");
+    if (quoted) throw parseError("CSV 引号未闭合，请检查文件格式");
     row.push(cell.trim());
     rows.push(row);
     return rows.filter((cells) => cells.some(Boolean));
@@ -32,7 +37,9 @@
 
   function parse(text) {
     text = String(text || "").replace(/^\uFEFF/, "");
-    if (text.length > MAX_TEXT) throw new Error("名单过大，请使用不超过 1 MB 的文本");
+    if (text.length > MAX_TEXT) throw parseError("名单过大，请使用不超过 1 MB 的文本");
+    // Copied Markdown can contain escaped URL colons and hard line breaks.
+    text = text.replace(/\b(https?)\\:\/\//gi, "$1://").replace(/\\(?=\r?\n)/g, "");
     const rows = csvRows(text);
     const column = rows.length > 1 ? rows[0].findIndex((cell) => /^(handle|screen_name|username|profile_url|url)$/i.test(cell)) : -1;
     const tokens = column >= 0 ? rows.slice(1).map((row) => row[column] || "") : rows.flat();
@@ -53,7 +60,7 @@
       seen.add(key);
       handles.push(handle);
     }
-    if (handles.length > MAX_USERS) throw new Error("每次最多解析 5,000 个账号");
+    if (handles.length > MAX_USERS) throw parseError("每次最多解析 5,000 个账号");
     return { handles, invalid, duplicates };
   }
 
@@ -69,17 +76,26 @@
       <div class="selection-hint">支持英文/中文逗号、换行、空格、分号；CSV 支持 handle、username 或 profile_url 列。</div>
       <label class="selection-hint"><input type="checkbox" data-import="refresh"> 补全缓存中的未知统计（每个缺失账号额外查询一次）</label>
       <div class="account-actions"><button type="button" data-import="parse">解析名单</button><button type="button" data-import="file">导入 TXT / CSV</button><button type="button" data-import="stop" hidden>停止解析</button></div>
-      <div class="selection-hint" data-import="status" role="status" aria-live="polite">首次解析前，请打开任意 X 个人主页以连接账号查询。解析后在下方勾选要添加的账号。</div>
+      <div class="selection-hint" data-import="status" role="status" aria-live="polite">粘贴名单或导入文件。解析成功后，在下方勾选账号。</div>
       <pre class="account-errors" data-import="errors" hidden></pre>
       <input type="file" data-import="input" accept=".txt,.csv,text/plain,text/csv" hidden>`;
     const input = root.querySelector("textarea");
     const refs = Object.fromEntries(Array.from(root.querySelectorAll("[data-import]")).map((node) => [node.dataset.import, node]));
     const pending = new Map();
-    let running = false, stopped = false, attempted = false;
+    let running = false, stopped = false;
+    let renderStatus = () => {};
+
+    function showStatus(format, errors = []) {
+      renderStatus = () => {
+        refs.status.textContent = format();
+        refs.errors.textContent = errors.map(describe => describe()).join("\n");
+        refs.errors.hidden = !errors.length;
+      };
+      renderStatus();
+    }
 
     global.addEventListener("message", (event) => {
       if (event.source !== global || event.data?.source !== SOURCE) return;
-      if (event.data.kind === "X_LOOKUP_READY" && !running && !attempted) refs.status.textContent = "已连接账号查询。粘贴名单后点击“解析名单”，再在下方勾选要添加的账号。";
       if (event.data.kind !== "X_LOOKUP_RESULT") return;
       const resolve = pending.get(event.data.requestId);
       if (resolve) { pending.delete(event.data.requestId); resolve(event.data); }
@@ -105,17 +121,16 @@
     async function run() {
       if (running) return;
       if (getCooldown() > Date.now()) {
-        refs.status.textContent = `账号查询冷却中，请约 ${Math.ceil((getCooldown() - Date.now()) / 60000)} 分钟后重试`;
+        showStatus(() => t("账号查询冷却中，请约 {0} 分钟后重试", Math.ceil((getCooldown() - Date.now()) / 60000)));
         return;
       }
-      if (!canImport()) return showToast("请先暂停导入任务并等待当前请求结束；限流冷却期间不能解析名单");
+      if (!canImport()) return showToast(t("请先暂停导入任务并等待当前请求结束；限流冷却期间不能解析名单"));
       let parsed;
       try { parsed = parse(input.value); }
-      catch (error) { refs.status.textContent = error.message; return; }
+      catch (error) { showStatus(() => t(error.key || error.message)); return; }
+      const errors = parsed.invalid.map(token => () => t("格式无效：{0}", token));
       if (!parsed.handles.length) {
-        refs.status.textContent = "没有可解析的用户名，请检查输入格式";
-        refs.errors.textContent = parsed.invalid.map((token) => `格式无效：${token}`).join("\n");
-        refs.errors.hidden = !parsed.invalid.length;
+        showStatus(() => t("没有可解析的用户名，请检查输入格式"), errors);
         return;
       }
       const known = new Map(getUsers().map((user) => [user.handle.toLowerCase(), user]));
@@ -125,37 +140,48 @@
         return !user || (refs.refresh.checked && ["followers", "following", "posts"].some((key) => user[key] == null));
       });
       const existing = parsed.handles.length - fresh.length;
-      const errors = parsed.invalid.map((token) => `格式无效：${token}`);
       if (getUsers().length + fresh.length > MAX_USERS) {
-        refs.status.textContent = "本地账号总数将超过 5,000，请先清除不需要的账号再解析";
+        showStatus(() => t("本地账号总数将超过 5,000，请先清除不需要的账号再解析"));
         return;
       }
       running = true;
-      attempted = true;
       stopped = false;
       input.disabled = refs.parse.disabled = refs.file.disabled = refs.refresh.disabled = true;
       refs.stop.hidden = false;
-      beginImport(parsed.handles);
+      // Replace the previous selection only once this run has usable results.
+      let committed = false;
+      function commitList() {
+        if (committed) return;
+        beginImport(parsed.handles);
+        committed = true;
+      }
       let done = 0, succeeded = 0, refreshed = 0;
       const settings = getSettings();
-      const update = () => {
-        refs.status.textContent = `${running ? "解析中" : stopped ? "解析已停止" : "解析完成"} · 已处理 ${done}/${handles.length} · 新增 ${succeeded} · 已收录 ${existing} · 补查 ${refreshed} · 重复 ${parsed.duplicates} · 无效 ${parsed.invalid.length} · 查询失败 ${errors.length - parsed.invalid.length}`;
-        refs.errors.textContent = errors.join("\n");
-        refs.errors.hidden = !errors.length;
-      };
+      let batchMinutes = 0;
+      const update = () => showStatus(() => {
+        let summary = `${t(running ? "解析中" : stopped ? "解析已停止" : "解析完成")} · ${t("已处理 {0}/{1} · 新增 {2} · 已收录 {3} · 补查 {4} · 重复 {5} · 无效 {6} · 查询失败 {7}", done, handles.length, succeeded, existing, refreshed, parsed.duplicates, parsed.invalid.length, errors.length - parsed.invalid.length)}`;
+        if (running && batchMinutes) summary += t(" · 批次暂停约 {0} 分钟", batchMinutes);
+        if (running) return summary;
+        if (getCooldown() > Date.now()) summary += t(" · 冷却约 {0} 分钟", Math.ceil((getCooldown() - Date.now()) / 60000));
+        return summary + t(committed ? " · 请在下方勾选账号后导入到列表；默认复用缓存，勾选选项才补查未知统计" : " · 未替换原名单");
+      }, errors);
       update();
       try {
+        if (!handles.length) commitList();
         for (const handle of handles) {
-          if (stopped) break;
+          if (stopped || !canImport()) { stopped = true; break; }
           const result = await lookup(handle);
+          if (!canImport()) { stopped = true; break; }
           done++;
           if (result.ok && result.user?.id && String(result.user.handle).toLowerCase() === handle.toLowerCase()) {
+            commitList();
             mergeUsers([result.user]);
             if (known.has(handle.toLowerCase())) refreshed++;
             else succeeded++;
           } else {
-            errors.push(`@${handle}：${result.message || "未返回匹配的账号资料"}`);
-            if (result.retryable) await onRateLimit(result);
+            const { message, status } = result;
+            errors.push(() => t("@{0}：{1}", handle, t(message || "未返回匹配的账号资料", status)));
+            if (result.retryAfterMs > 0 || (result.retryable && result.status > 0)) await onRateLimit(result);
             if (result.halt) stopped = true;
           }
           update();
@@ -163,39 +189,43 @@
             const seconds = Number(settings.betweenMin) + Math.random() * (Number(settings.betweenMax) - Number(settings.betweenMin));
             const batch = done % Number(settings.batchSize) === 0;
             const minutes = Number(settings.pauseMin) + Math.random() * (Number(settings.pauseMax) - Number(settings.pauseMin));
-            if (batch) refs.status.textContent += ` · 批次暂停约 ${Math.ceil(minutes)} 分钟`;
+            if (batch) {
+              batchMinutes = Math.ceil(minutes);
+              update();
+            }
             await wait(batch ? minutes * 60000 : seconds * 1000);
+            batchMinutes = 0;
           }
         }
+        if (!committed && existing && !stopped) commitList();
       } catch (error) {
         stopped = true;
-        errors.push(error?.message || "解析中断，请重试");
+        errors.push(() => t(error?.message || "解析中断，请重试"));
       } finally {
         running = false;
         input.disabled = refs.parse.disabled = refs.file.disabled = refs.refresh.disabled = false;
         refs.stop.hidden = true;
         update();
-        if (getCooldown() > Date.now()) refs.status.textContent += ` · 冷却约 ${Math.ceil((getCooldown() - Date.now()) / 60000)} 分钟`;
-        if (parsed.handles.length) refs.status.textContent += " · 请在下方勾选账号后导入到列表；默认复用缓存，勾选选项才补查未知统计";
-        onStateChange();
+        onStateChange(committed);
       }
     }
 
     refs.parse.addEventListener("click", run);
     refs.stop.addEventListener("click", () => {
       stopped = true;
-      refs.status.textContent = "正在停止解析，等待当前查询结束…";
+      showStatus(() => t("正在停止解析，等待当前查询结束…"));
     });
     refs.file.addEventListener("click", () => refs.input.click());
     refs.input.addEventListener("change", async () => {
       const file = refs.input.files?.[0];
       refs.input.value = "";
       if (!file || running) return;
-      if (file.size > MAX_TEXT) { refs.status.textContent = "文件过大，请使用不超过 1 MB 的 TXT / CSV"; return; }
+      if (file.size > MAX_TEXT) { showStatus(() => t("文件过大，请使用不超过 1 MB 的 TXT / CSV")); return; }
       try { input.value = await file.text(); await run(); }
-      catch (error) { refs.status.textContent = `读取名单失败：${error?.message || "文件不可读"}`; }
+      catch (error) { showStatus(() => t("读取名单失败：{0}", error?.message || t("文件不可读"))); }
     });
     return {
+      refreshLanguage() { renderStatus(); },
       get running() { return running; },
       get blocked() { return running || getCooldown() > Date.now(); },
       reset() {
@@ -204,7 +234,7 @@
         refs.refresh.checked = false;
         refs.errors.textContent = "";
         refs.errors.hidden = true;
-        refs.status.textContent = "名单已清空；重新解析时仍可复用账号缓存";
+        showStatus(() => t("名单已清空；重新解析时仍可复用账号缓存"));
       }
     };
   }

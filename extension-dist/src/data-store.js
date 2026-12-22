@@ -17,6 +17,9 @@
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error("IndexedDB open failed"));
+    }).catch((error) => {
+      dbPromise = null;
+      throw error;
     });
     return dbPromise;
   }
@@ -33,39 +36,57 @@
     }));
   }
 
-  async function load() {
-    try {
-      const value = await transaction("readonly", (store) => new Promise((resolve, reject) => {
-        const request = store.get(STATE_KEY);
-        request.onsuccess = () => resolve(request.result || null);
-        request.onerror = () => reject(request.error || new Error("IndexedDB read failed"));
-      }));
-      return value ? { ...value, schemaVersion: value.schemaVersion || SCHEMA_VERSION } : null;
-    } catch (error) {
-      // A browser profile may have IndexedDB disabled. The fallback keeps the
-      // extension usable while retaining the same schema and save semantics.
-      try {
-        const result = await chrome.storage.local.get("x-list-curator-state-v1");
-        return result["x-list-curator-state-v1"] || null;
-      } catch (_) {
-        throw error;
-      }
+  const LOCAL_KEY = "x-list-curator-state-v1";
+  let revision = null;
+
+  async function latest() {
+    // A transient read error must not be mistaken for an empty database.
+    const primary = global.indexedDB
+      ? (await transaction("readonly", (store) => store.get(STATE_KEY))).result
+      : null;
+    const fallback = (await chrome.storage.local.get(LOCAL_KEY))[LOCAL_KEY];
+    const value = !primary || (fallback?.revision || 0) > (primary.revision || 0) ? fallback : primary;
+    if (value?.revision != null && (!Number.isSafeInteger(value.revision) || value.revision < 0)) {
+      throw new Error("Invalid storage revision");
     }
+    return { value, fallback };
+  }
+
+  // Web Locks serialize the read/check/write sequence across tabs on this origin.
+  function locked(operation) {
+    return global.navigator.locks.request(DB_NAME, operation);
+  }
+
+  async function load() {
+    return locked(async () => {
+      const { value } = await latest();
+      revision = value?.revision || 0;
+      return value ? { ...value, schemaVersion: value.schemaVersion || SCHEMA_VERSION } : null;
+    });
   }
 
   async function save(state) {
     const value = JSON.parse(JSON.stringify({ ...state, schemaVersion: SCHEMA_VERSION }));
-    try {
-      await transaction("readwrite", (store) => store.put(value, STATE_KEY));
-    } catch (error) {
-      await chrome.storage.local.set({ "x-list-curator-state-v1": value });
-    }
+    return locked(async () => {
+      const { value: current, fallback } = await latest();
+      if (revision !== (current?.revision || 0)) {
+        throw Object.assign(new Error("Stale tab"), { code: "STALE_STATE" });
+      }
+      value.revision = revision + 1;
+      try {
+        await transaction("readwrite", (store) => store.put(value, STATE_KEY));
+      } catch {
+        await chrome.storage.local.set({ [LOCAL_KEY]: value });
+        revision = value.revision;
+        return;
+      }
+      revision = value.revision;
+      // Retire the obsolete copy only after the primary transaction commits.
+      if (fallback) {
+        try { await chrome.storage.local.remove(LOCAL_KEY); } catch {}
+      }
+    });
   }
 
-  async function clear() {
-    try { await transaction("readwrite", (store) => store.delete(STATE_KEY)); } catch (_) {}
-    try { await chrome.storage.local.remove("x-list-curator-state-v1"); } catch (_) {}
-  }
-
-  global.XListStore = { SCHEMA_VERSION, load, save, clear };
+  global.XListStore = { SCHEMA_VERSION, load, save };
 })(globalThis);

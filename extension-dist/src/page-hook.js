@@ -3,7 +3,7 @@
   window.__xFollowingCuratorHookInstalled = true;
 
   const SOURCE = "x-list-curator";
-  const GRAPHQL_RE = /\/i\/api\/graphql\//i;
+  const GRAPHQL_RE = /^\/(?:i\/api\/)?graphql\//;
   const FOLLOWING_RE = /following|friends|userfollow/i;
   const METRICS = ["followers", "following", "posts"];
   const ADD_ENDPOINT = "https://x.com/i/api/graphql/EQ9KOQeashjfWnwFvcSSpg/ListAddMember";
@@ -20,6 +20,7 @@
   let captureGeneration = 0;
   let lookupTemplate = null;
   let lookupRunning = false;
+  let rawFetch = (...args) => window.fetch(...args);
 
   function post(kind, detail) {
     window.postMessage({ source: SOURCE, ...(detail || {}), kind }, "*");
@@ -41,7 +42,7 @@
     return merged;
   }
 
-  function emitUsers(users, url, generation = captureGeneration, profile = false) {
+  function emitUsers(users, generation = captureGeneration, profile = false) {
     if (generation !== captureGeneration) return;
     for (const user of users || []) {
       // Profile responses may arrive before the content script finishes loading.
@@ -54,7 +55,7 @@
       }
     }
     const compact = Array.from(capturedUsers.values()).slice(-5000);
-    post(profile ? "X_PROFILE_USERS" : "X_USERS", { users, url, total: compact.length, captureGeneration });
+    post(profile ? "X_PROFILE_USERS" : "X_USERS", { users, total: compact.length, captureGeneration });
   }
 
   function headerEntries(headers) {
@@ -179,37 +180,100 @@
     return Array.from(found.values());
   };
 
-  function isRelevantUrl(url) {
+  function trustedUrl(value) {
+    try {
+      const url = new URL(value, location.origin);
+      if (url.username || url.password || url.protocol !== "https:") return null;
+      if (url.origin === location.origin) return url;
+      if (location.origin === "https://x.com" && url.origin === "https://api.x.com") return url;
+    } catch (_) {}
+    return null;
+  }
+
+  function isRelevantUrl(value) {
     // Do not use the page path as a fallback here. X issues many unrelated
     // GraphQL requests while its Following page is open (profiles, suggestions,
     // lists, prefetches, etc.), and their user objects are not followed accounts.
-    return GRAPHQL_RE.test(url || "") && FOLLOWING_RE.test(url || "");
+    const url = trustedUrl(value);
+    return Boolean(url && GRAPHQL_RE.test(url.pathname) && FOLLOWING_RE.test(url.pathname.split("/").pop()));
   }
 
-  function rememberLookupRequest(value) {
+  // Keep only the current page's validated profile query, never request headers.
+  const profileRoute = /^\/(?:i\/api\/)?graphql\/[\w-]+\/(?:UserByScreenName|UserResultByScreenName)(?:Query)?\/?$/i;
+  let rejectedRoute = "";
+  // Report only profile operation names and HTTP status. Never include account
+  // names, query strings, headers, or response bodies in diagnostics.
+  const profileOperations = new Map();
+  function observeProfile(value, status) {
+    if (lookupTemplate || !/graphql/i.test(value)) return;
     try {
       const url = new URL(value, location.origin);
-      if (url.origin !== location.origin || !/^\/i\/api\/graphql\/[\w-]+\/UserByScreenName$/.test(url.pathname)) return;
-      const variables = JSON.parse(url.searchParams.get("variables") || "null");
-      if (!variables || !/^[a-zA-Z0-9_]{1,15}$/.test(variables.screen_name || "")) return;
-      lookupTemplate = url.href;
+      const name = url.pathname.match(/\/graphql\/[\w-]+\/([a-zA-Z][\w]{1,60})\/?$/)?.[1];
+      if (!name || !/user|profile|screenname/i.test(name) || !["x.com", "api.x.com", "twitter.com"].includes(url.hostname)) return;
+      const label = url.hostname + " " + name;
+      if (profileOperations.get(label) === status || profileOperations.size >= 6) return;
+      profileOperations.set(label, status);
+      sendDiagnostics();
+    } catch (_) {}
+  }
+
+  function sendDiagnostics() {
+    const summary = Array.from(profileOperations, ([name, status]) => name + " (" + status + ")").join(", ");
+    post("X_LOOKUP_DIAGNOSTICS", { summary });
+  }
+
+  function rememberLookupRequest(value, method = "GET", body) {
+    try {
+      const url = trustedUrl(value);
+      if (!url || !profileRoute.test(url.pathname)) return false;
+      if (method !== "GET" && method !== "POST") return false;
+      const payload = method === "POST" ? JSON.parse(body) : null;
+      const variables = payload ? payload.variables : JSON.parse(url.searchParams.get("variables"));
+      const key = ["screen_name", "screenName"].find((name) => typeof variables?.[name] === "string" && /^[a-zA-Z0-9_]{1,15}$/.test(variables[name]));
+      if (!key || (method === "POST" && !payload)) return false;
+      if (payload && !Object.keys(payload).every(k => ["variables", "features", "fieldToggles", "queryId"].includes(k))) return false;
+      // Only use the existing same-origin X route for an active lookup.
+      if (url.origin !== location.origin) {
+        url.host = new URL(location.origin).host;
+        url.pathname = url.pathname.replace(/^\/graphql\//, "/i/api/graphql/");
+      }
+      rejectedRoute = "";
+      lookupTemplate = { href: url.href, payload, key };
       post("X_LOOKUP_READY", { ready: true });
       return true;
-    } catch (_) {}
+    } catch (_) { return false; }
+  }
+
+  function recoverLookup() {
+    if (lookupTemplate) return;
+    const entries = window.performance?.getEntriesByType?.("resource") || [];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (!["fetch", "xmlhttprequest"].includes(entry.initiatorType) || entry.responseStatus !== 200) continue;
+      if (!/ByScreenName/i.test(entry.name) || rejectedRoute) continue;
+      if (rememberLookupRequest(entry.name)) break;
+    }
   }
 
   function wrapFetch() {
     const originalFetch = window.fetch;
+    rawFetch = (...args) => originalFetch.apply(window, args);
     window.fetch = async function patchedFetch(input, init) {
-      const url = typeof input === "string" ? input : input?.url || "";
-      inspectRequest(input, init);
+      const url = typeof input === "string" ? input : input?.url || input?.href || "";
+      const method = String(init?.method || input?.method || "GET").toUpperCase();
+      let body = init?.body;
+      if (method === "POST" && !body && input instanceof Request && /ByScreenName/i.test(url)) {
+        try { body = input.clone().text().catch(() => null); } catch (_) {}
+      }
+      if (trustedUrl(url)) inspectRequest(input, init);
       const requestGeneration = captureGeneration;
       const response = await originalFetch.apply(this, arguments);
-      const profile = Boolean(response.ok && rememberLookupRequest(url));
+      observeProfile(url, response.status);
+      const profile = Boolean(response.ok && /ByScreenName/i.test(url) && rememberLookupRequest(url, method, await body));
       if (isRelevantUrl(url) || profile) {
         response.clone().json().then((payload) => {
           const users = extractUsers(payload);
-          if (users.length) emitUsers(users, url, requestGeneration, profile);
+          if (users.length) emitUsers(users, requestGeneration, profile);
         }).catch(() => {});
       }
       return response;
@@ -221,10 +285,12 @@
     const send = XMLHttpRequest.prototype.send;
     const setHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.open = function patchedOpen(method, url) {
+      this.__xCuratorMethod = String(method).toUpperCase();
       this.__xCuratorUrl = String(url || "");
       return open.apply(this, arguments);
     };
     XMLHttpRequest.prototype.setRequestHeader = function patchedSetHeader(name, value) {
+      if (!trustedUrl(this.__xCuratorUrl)) return setHeader.apply(this, arguments);
       const key = String(name).toLowerCase();
       if (key === "authorization") session.authorization = String(value);
       if (key === "x-csrf-token") session.csrf = String(value);
@@ -234,15 +300,17 @@
     XMLHttpRequest.prototype.send = function patchedSend() {
       const url = this.__xCuratorUrl || "";
       const requestGeneration = captureGeneration;
+      const method = this.__xCuratorMethod, body = arguments[0];
       this.addEventListener("load", () => {
+        observeProfile(url, this.status);
         if (this.status < 200 || this.status >= 300) return;
-        const profile = Boolean(rememberLookupRequest(url));
+        const profile = Boolean(rememberLookupRequest(url, method, body));
         if (!isRelevantUrl(url) && !profile) return;
         try {
-          const users = extractUsers(JSON.parse(this.responseText));
-          if (users.length) emitUsers(users, url, requestGeneration, profile);
+          const users = extractUsers(this.responseType === "json" ? this.response : JSON.parse(this.responseText));
+          if (users.length) emitUsers(users, requestGeneration, profile);
         } catch (_) {}
-      });
+      }, { once: true });
       inspectRequest(null, { headers: { "x-csrf-token": document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/)?.[1] || "" } });
       return send.apply(this, arguments);
     };
@@ -262,33 +330,97 @@
     return headers;
   }
 
+  // X may render the profile inline without a separate username request.
+  // Parse only the requested profile's JSON. Never execute page markup.
+  function inlineProfile(html, handle) {
+    const match = /"user_result_by_screen_name"\s*:\s*(?=\{)/.exec(html);
+    if (!match) return null;
+    const start = match.index + match[0].length;
+    let depth = 0, quoted = false;
+    for (let i = start; i < Math.min(html.length, start + 512 * 1024); i++) {
+      const char = html[i];
+      if (quoted && char === "\\") { i++; continue; }
+      if (char === '"') quoted = !quoted;
+      if (quoted) continue;
+      if (char === "{") depth++;
+      if (char === "}" && --depth === 0) {
+        try {
+          const profile = JSON.parse(html.slice(start, i + 1)).result;
+          if (getHandle(profile).toLowerCase() !== handle.toLowerCase()) return null;
+          return extractUsers(profile).find(user => user.id === getId(profile) && /^\d+$/.test(user.id));
+        } catch (_) { return null; }
+      }
+    }
+    return null;
+  }
+
+  function retryDelay(response) {
+    const value = response.headers.get("retry-after");
+    if (!value) return 0;
+    return Math.max(0, /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now()) || 0;
+  }
+
+  async function readProfilePage(handle, signal) {
+    const response = await rawFetch(new URL("/" + handle, location.origin).href, {
+      credentials: "same-origin", redirect: "error", signal, headers: { accept: "text/html" }
+    });
+    const { status } = response;
+    if (status === 404) return { ok: false, status, message: "账号不存在、已停用或当前不可访问" };
+    if (status === 401) return sessionExpired(response);
+    if (!response.ok) return {
+      ok: false, halt: true, status, retryAfterMs: retryDelay(response),
+      retryable: status === 403 || status === 429 || status >= 500,
+      message: "X 暂停或拒绝了账号查询（HTTP {0}），请等待冷却后重试"
+    };
+    const user = response.headers.get("content-type")?.includes("text/html") && inlineProfile(await response.text(), handle);
+    if (user) return { ok: true, user, status };
+    return { ok: false, halt: true, status, message: "未读到账号资料，请在当前标签页点击其他账号头像，加载后再试" };
+  }
+
+  function sessionExpired(response) {
+    session.authorization = "";
+    post("X_SESSION_READY", { ready: false });
+    return { ok: false, halt: true, status: 401, retryAfterMs: retryDelay(response), message: "登录已失效，请重新登录 X 并刷新页面" };
+  }
+
   async function lookupUser({ requestId, handle }) {
     const reply = (result) => post("X_LOOKUP_RESULT", { requestId, ...result });
     if (!/^[a-zA-Z0-9_]{1,15}$/.test(handle || "")) return reply({ ok: false, message: "用户名格式无效" });
-    if (!lookupTemplate) return reply({ ok: false, halt: true, message: "请先打开任意 X 个人主页，等待资料加载后再解析名单" });
+    recoverLookup();
     if (!session.authorization || !session.csrf) return reply({ ok: false, halt: true, message: "尚未连接登录会话，请刷新 X 页面后打开个人主页" });
+    if (!lookupTemplate && rejectedRoute) return reply({ ok: false, halt: true, message: "账号查询接口已失效，请刷新页面并重新打开个人主页" });
     if (lookupRunning) return reply({ ok: false, halt: true, message: "已有账号查询正在进行，请稍后重试" });
     lookupRunning = true;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const url = new URL(lookupTemplate);
-      const variables = JSON.parse(url.searchParams.get("variables"));
-      variables.screen_name = handle;
-      url.searchParams.set("variables", JSON.stringify(variables));
-      const response = await fetch(url.href, { credentials: "include", headers: sessionHeaders(), signal: controller.signal });
+      if (!lookupTemplate) return reply(await readProfilePage(handle, controller.signal));
+      const { href, key, payload } = lookupTemplate;
+      const url = new URL(href);
+      const init = { credentials: "include", redirect: "error", headers: sessionHeaders(), signal: controller.signal };
+      if (payload) {
+        init.method = "POST";
+        init.body = JSON.stringify({ ...payload, variables: { ...payload.variables, [key]: handle } });
+      } else {
+        const variables = JSON.parse(url.searchParams.get("variables"));
+        variables[key] = handle;
+        url.searchParams.set("variables", JSON.stringify(variables));
+      }
+      const response = await rawFetch(url.href, init);
       const parsed = await response.json().catch(() => null);
       const errors = Array.isArray(parsed?.errors) ? parsed.errors : [];
       const codes = errors.map((error) => Number(error?.code));
       const status = codes.includes(88) ? 429 : codes.some((code) => [32, 89].includes(code)) ? 401 : codes.some((code) => [326, 353].includes(code)) ? 403 : response.status;
-      const retryable = [400, 401, 403, 429].includes(status) || status >= 500;
-      const retryHeader = response.headers.get("retry-after");
-      const retryAfterMs = retryHeader ? Math.max(0, /^\d+$/.test(retryHeader) ? Number(retryHeader) * 1000 : Date.parse(retryHeader) - Date.now()) || 0 : 0;
-      if (retryable) return reply({ ok: false, halt: true, retryable: true, status, retryAfterMs, message: errors[0]?.message || `X 暂停或拒绝了账号查询（HTTP ${status}），请等待冷却后重试` });
-      if (status === 404) {
+      const retryable = [403, 429].includes(status) || status >= 500;
+      const retryAfterMs = retryDelay(response);
+      if (status === 401) return reply(sessionExpired(response));
+      if (status === 400 || status === 404) {
+        rejectedRoute = url.pathname;
         lookupTemplate = null;
-        return reply({ ok: false, halt: true, status, message: "账号查询接口已失效，请刷新页面并重新打开个人主页" });
+        post("X_LOOKUP_READY", { ready: false, expired: true });
+        return reply({ ok: false, halt: true, status, retryable: retryAfterMs > 0, retryAfterMs, message: "账号查询接口已失效，请刷新页面并重新打开个人主页" });
       }
+      if (retryable) return reply({ ok: false, halt: true, retryable: true, status, retryAfterMs, message: errors[0]?.message || "X 暂停或拒绝了账号查询（HTTP {0}），请等待冷却后重试" });
       if (!response.ok || !parsed) return reply({ ok: false, halt: true, status, message: "X 返回了无法识别的账号查询响应，请刷新个人主页后重试" });
       const user = extractUsers(parsed).find((entry) => entry.handle.toLowerCase() === handle.toLowerCase() && /^\d+$/.test(entry.id));
       if (!user) return reply({ ok: false, status, message: errors[0]?.message || parsed?.data?.user?.result?.reason || "账号不存在、已停用或当前不可访问" });
@@ -315,7 +447,7 @@
       }
     };
     try {
-      const response = await fetch(ADD_ENDPOINT, {
+      const response = await rawFetch(ADD_ENDPOINT, {
         method: "POST",
         credentials: "include",
         headers,
@@ -365,7 +497,9 @@
     if (event.data.kind === "REQUEST_SNAPSHOT") {
       post("X_SNAPSHOT", { users: Array.from(capturedUsers.values()).slice(-5000), captureGeneration });
       post("X_PROFILE_USERS", { users: Array.from(profileUsers.values()), captureGeneration });
-      if (lookupTemplate) post("X_LOOKUP_READY", { ready: true });
+      recoverLookup();
+      if (!lookupTemplate) sendDiagnostics();
+      post("X_LOOKUP_READY", { ready: Boolean(lookupTemplate), expired: Boolean(rejectedRoute) });
       if (session.authorization || session.csrf) refreshSessionFingerprint();
     }
     if (event.data.kind === "CLEAR_CAPTURED_USERS") {

@@ -1,6 +1,6 @@
 # Privacy Policy — X Follow to List
 
-Effective date: November 19, 2026
+Effective date: December 21, 2026
 Extension version covered: 0.2.0
 
 ## English
@@ -34,16 +34,16 @@ The extension does not use this data for advertising, profiling, credit decision
 
 Account data, preferences, selections, session fingerprints, and task state are stored locally in the browser using IndexedDB or `chrome.storage.local`. The developer does not operate a server for this extension.
 
-Profiles are shared between the custom and Following sections and do not expire automatically. Clearing one source list retains its profiles for later reuse; **清除缓存** removes all locally cached account profiles, source lists and selections while preserving active tasks, history and cooldown deadlines. Browser data controls can also remove local storage. Files exported by the user remain wherever the user saves them and are controlled by the user.
+Profiles are shared between the custom and Following sections and do not expire automatically. Clearing one source list retains its profiles for later reuse; **Clear cache** removes all locally cached account profiles, source lists and selections while preserving active tasks, history and cooldown deadlines. Browser data controls can also remove local storage. Files exported by the user remain wherever the user saves them and are controlled by the user.
 
 ### 5. Sharing and transmission
 
-The developer does not receive, sell, rent, or share user data. The extension communicates with `x.com` or `twitter.com` only as necessary to read the active Following experience, resolve account names supplied by the user, and submit List actions requested and confirmed by the user. No analytics, advertising SDK, telemetry service, or third-party data broker is included.
+The developer does not receive, sell, rent, or share user data. The extension communicates with `x.com`, `api.x.com`, or `twitter.com` only as necessary to read the active Following experience, resolve account names supplied by the user, and submit List actions requested and confirmed by the user. No analytics, advertising SDK, telemetry service, or third-party data broker is included.
 
 ### 6. Permissions
 
 - `storage`: saves captured accounts, filters, selections, settings, and recoverable task state locally.
-- Access to `https://x.com/*` and `https://twitter.com/*`: runs the extension only on X/Twitter pages so it can read the user's Following results, learn the current profile-lookup request, resolve user-supplied account names, and submit user-confirmed List actions through the active X session. The learned lookup request stays in page memory and is not stored or exported.
+- Access to `https://x.com/*` and `https://twitter.com/*`: runs the extension only on X/Twitter pages so it can read the user's Following results, learn the current profile-lookup request, resolve user-supplied account names, and submit user-confirmed List actions through the active X session. If no lookup is available, the extension may read the requested X profile pages directly. The learned lookup request stays in page memory and is not stored or exported.
 
 ### 7. User controls
 
@@ -55,7 +55,7 @@ The extension does not ask users to provide their X password, browser cookies, a
 
 ### 9. Changes and contact
 
-Material changes to this policy will be published in this repository with an updated effective date. Questions or privacy requests may be submitted through [GitHub Issues](https://github.com/DrErwin/X-Follow-to-List/issues). Do not include private account or session information in an issue.
+Material changes to this policy will be published in this repository with an updated effective date. Check the [project repository](https://github.com/shitianyaa/X-Follow-to-List) for available contact options. Never post private account or session information publicly.
 
 ### 10. Independent product notice
 
@@ -98,12 +98,12 @@ X Follow to List 是一个浏览器扩展，用于导入自定义账号名单或
 
 ### 5. 数据共享与传输
 
-开发者不会接收、出售、出租或共享用户数据。扩展仅在读取当前 Following 内容、查询用户提供的账号，以及执行用户明确请求并确认的 List 操作时与 `x.com` 或 `twitter.com` 通信。扩展不包含分析、广告、遥测或第三方数据代理服务。
+开发者不会接收、出售、出租或共享用户数据。扩展仅在读取当前 Following 内容、查询用户提供的账号，以及执行用户明确请求并确认的 List 操作时与 `x.com`、`api.x.com` 或 `twitter.com` 通信。扩展不包含分析、广告、遥测或第三方数据代理服务。
 
 ### 6. 权限用途
 
 - `storage`：在本地保存已捕获账号、筛选条件、选择状态、设置和可恢复任务。
-- `https://x.com/*` 与 `https://twitter.com/*`：仅在 X/Twitter 页面运行，以读取用户的 Following 结果、从个人主页学习当前查询请求、解析用户提供的用户名，并通过当前 X 会话执行用户确认的 List 操作。查询请求模板仅保留在页面内存，不会保存或导出。
+- `https://x.com/*` 与 `https://twitter.com/*`：仅在 X/Twitter 页面运行，以读取用户的 Following 结果、从个人主页学习当前查询请求、解析用户提供的用户名，并通过当前 X 会话执行用户确认的 List 操作。未检测到查询接口时，扩展会尝试直接读取名单中账号的 X 个人主页。查询请求模板仅保留在页面内存，不会保存或导出。
 
 ### 7. 用户控制
 
@@ -115,7 +115,7 @@ X Follow to List 是一个浏览器扩展，用于导入自定义账号名单或
 
 ### 9. 政策更新与联系方式
 
-本政策如有重大变更，将在本仓库发布并更新生效日期。如有隐私相关问题，可通过 [GitHub Issues](https://github.com/DrErwin/X-Follow-to-List/issues) 联系。请勿在问题中包含私人账号或会话信息。
+本政策如有重大变更，将在本仓库发布并更新生效日期。如有隐私相关问题，请查看[项目仓库](https://github.com/shitianyaa/X-Follow-to-List)提供的联系方式。请勿公开私人账号或会话信息。
 
 ### 10. 独立产品声明
 

@@ -332,7 +332,7 @@ test("a Following request started before clearing cannot repopulate the cleared 
   assert.equal(h.messages.filter((message) => message.kind === "X_SNAPSHOT").at(-1).users.length, 0);
 });
 
-function importHarness(initialUsers = []) {
+function importHarness(initialUsers = [], language) {
   const node = (name) => ({ dataset: { import: name }, value: "", textContent: "", handlers: {}, addEventListener(kind, fn) { this.handlers[kind] = fn; } });
   const refs = Object.fromEntries(["parse", "file", "stop", "status", "errors", "input", "refresh"].map((name) => [name, node(name)]));
   refs.refresh.checked = false;
@@ -341,6 +341,10 @@ function importHarness(initialUsers = []) {
   let cooldown = 0, allowed = true;
   let respond = ({ handle }) => ({ ok: true, user: { id: String(calls.length), handle } });
   const context = vm.createContext({ URL, setTimeout, clearTimeout, addEventListener: (_, listener) => listeners.push(listener) });
+  if (language) {
+    vm.runInContext(source("i18n.js"), context);
+    context.XI18n.setLang(language);
+  }
   const pageGlobal = vm.runInContext("globalThis", context);
   context.postMessage = (request) => {
     calls.push(request.handle);
@@ -362,7 +366,7 @@ function importHarness(initialUsers = []) {
     }, showToast: (message) => toasts.push(message)
   });
   return {
-    refs, input, users, calls, limits, toasts, lists, changes, controller,
+    refs, input, users, calls, limits, toasts, lists, changes, controller, i18n: context.XI18n,
     respond(fn) { respond = fn; }, allow(value) { allowed = value; },
     run(text) { input.value = text; return refs.parse.handlers.click(); }
   };
@@ -494,4 +498,158 @@ test("stale lookup routes and network failures halt safely", async () => {
   assert.equal(failure.halt, true);
   assert.equal(failure.retryable, true);
   assert.equal(failure.status, 0);
+});
+
+test("the six demo entries accept mixed handles, URLs and line breaks", async () => {
+  const h = importHarness();
+  await h.run("@github, OpenAI, https://x.com/cloudflare\n@vercel, nasa, https://x.com/mozilla\u00a0");
+  assert.deepEqual(h.calls, ["github", "OpenAI", "cloudflare", "vercel", "nasa", "mozilla"]);
+  const copied = parse("@github, OpenAI, https\\://x.com/cloudflare\\\r\n@vercel, nasa, https\\://x.com/mozilla\u00a0");
+  assert.deepEqual(copied.handles, h.calls);
+  assert.equal(copied.invalid.length, 0);
+  assert.equal(h.users.length, 6);
+  assert.equal(h.lists.length, 1);
+});
+
+test("switching languages keeps pending lookups, input and results intact", async () => {
+  const h = importHarness([], "zh");
+  let resolve;
+  h.respond(() => new Promise(done => { resolve = done; }));
+  const run = h.run("github,bad-name");
+  assert.match(h.refs.status.textContent, /解析中/);
+  h.i18n.setLang("en");
+  h.controller.refreshLanguage();
+  assert.equal(h.input.value, "github,bad-name");
+  assert.equal(h.controller.running, true);
+  assert.match(h.refs.status.textContent, /Parsing .*Processed 0\/1/);
+  assert.match(h.refs.errors.textContent, /Invalid format: bad-name/);
+  resolve({ ok: true, user: { id: "1", handle: "github" } });
+  await run;
+  assert.match(h.refs.status.textContent, /Parsing complete/);
+  h.i18n.setLang("zh");
+  h.controller.refreshLanguage();
+  assert.match(h.refs.status.textContent, /解析完成.*已处理 1\/1/);
+  assert.match(h.refs.errors.textContent, /格式无效：bad-name/);
+  assert.deepEqual(h.calls, ["github"]);
+  assert.equal(h.users.length, 1);
+});
+
+test("failed first lookups leave the previous list and selection untouched", async () => {
+  const h = importHarness([{ id: "9", handle: "saved" }]);
+  h.respond(() => ({ ok: false, retryable: true, halt: true, status: 0 }));
+  await h.run("saved,github,OpenAI");
+  assert.deepEqual(h.calls, ["github"]);
+  assert.deepEqual(h.lists, []);
+  assert.equal(h.limits.length, 0);
+  assert.match(h.refs.status.textContent, /未替换原名单/);
+  await h.run("saved");
+  assert.deepEqual(h.lists, [["saved"]]);
+});
+
+const mockSession = { headers: { authorization: "test-only-auth", "x-csrf-token": "test-csrf" } };
+
+test("recognizes URL inputs and X API routes, preserving camelCase variables", async () => {
+  const h = hookHarness();
+  const url = new URL("https://api.x.com/graphql/abc/UserByScreenName");
+  url.searchParams.set("variables", JSON.stringify({ screenName: "seed", optional: false }));
+  await h.window.fetch(url, mockSession);
+  h.respond(() => Response.json(userPayload()));
+  h.send("LOOKUP_USER", { requestId: "modern", handle: "alice" });
+  assert.equal((await result(h, "modern")).ok, true);
+  const sent = new URL(h.calls.at(-1).url);
+  assert.equal(sent.origin, "https://x.com");
+  assert.equal(sent.pathname, "/i/api/graphql/abc/UserByScreenName");
+  assert.deepEqual(JSON.parse(sent.searchParams.get("variables")), { screenName: "alice", optional: false });
+  assert.equal(h.calls.at(-1).init.redirect, "error");
+});
+
+test("recognizes a JSON profile POST without consuming the original Request", async () => {
+  const h = hookHarness();
+  const body = JSON.stringify({ variables: { screenName: "seed" }, features: { example: true } });
+  const request = new Request(h.templateUrl.origin + h.templateUrl.pathname, { ...mockSession, method: "POST", body });
+  await h.window.fetch(request);
+  assert.equal(await request.text(), body);
+  h.respond(() => Response.json(userPayload()));
+  h.send("LOOKUP_USER", { requestId: "post", handle: "alice" });
+  assert.equal((await result(h, "post")).ok, true);
+  assert.equal(h.calls.at(-1).init.method, "POST");
+  assert.deepEqual(JSON.parse(h.calls.at(-1).init.body), { variables: { screenName: "alice" }, features: { example: true } });
+});
+
+test("recovers only successful trusted profile resources and forgets a rejected route", async () => {
+  const h = hookHarness();
+  await h.window.fetch("https://x.com/home", mockSession);
+  const entries = [
+    { name: h.templateUrl.href, responseStatus: 200, initiatorType: "fetch" },
+    { name: h.templateUrl.href.replace("live-query-id", "failed"), responseStatus: 403, initiatorType: "fetch" },
+    { name: h.templateUrl.href.replace("x.com", "api.x.com.example"), responseStatus: 200, initiatorType: "fetch" }
+  ];
+  h.window.performance = { getEntriesByType: () => entries };
+  h.respond(() => new Response("{}", { status: 404 }));
+  h.send("LOOKUP_USER", { requestId: "expired", handle: "alice" });
+  assert.equal((await result(h, "expired")).halt, true);
+  assert.equal(new URL(h.calls.at(-1).url).pathname, h.templateUrl.pathname);
+  h.send("LOOKUP_USER", { requestId: "again", handle: "alice" });
+  const again = await result(h, "again");
+  assert.equal(again.halt, true);
+  assert.equal(again.message, "账号查询接口已失效，请刷新页面并重新打开个人主页");
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.messages.filter(m => m.kind === "X_LOOKUP_READY").at(-1).ready, false);
+});
+
+test("active lookups bypass patched fetch and report session errors directly", async () => {
+  const h = hookHarness();
+  h.window.performance = {
+    getEntriesByType: () => [{ name: h.templateUrl.href, responseStatus: 200, initiatorType: "fetch" }]
+  };
+  h.send("LOOKUP_USER", { requestId: "no-session", handle: "alice" });
+  const noSession = await result(h, "no-session");
+  assert.equal(noSession.halt, true);
+  assert.equal(noSession.message, "尚未连接登录会话，请刷新 X 页面后打开个人主页");
+
+  await h.prime();
+  for (let i = 0; i < 50 && !h.messages.some(m => m.kind === "X_SESSION_READY"); i++) {
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  const readyBefore = h.messages.filter(m => m.kind === "X_LOOKUP_READY").length;
+  const profileBefore = h.messages.filter(m => m.kind === "X_PROFILE_USERS").length;
+  const sessionBefore = h.messages.filter(m => m.kind === "X_SESSION_READY").length;
+  assert.equal(sessionBefore, 1);
+  h.respond(() => Response.json(userPayload()));
+  h.send("LOOKUP_USER", { requestId: "active", handle: "alice" });
+  assert.equal((await result(h, "active")).ok, true);
+  assert.equal(h.messages.filter(m => m.kind === "X_LOOKUP_READY").length, readyBefore);
+  assert.equal(h.messages.filter(m => m.kind === "X_PROFILE_USERS").length, profileBefore);
+  assert.equal(h.messages.filter(m => m.kind === "X_SESSION_READY").length, sessionBefore);
+});
+
+test("a page without a profile query reads only matching inline profile JSON", async () => {
+  const h = hookHarness();
+  await h.window.fetch("https://x.com/home", mockSession);
+  const profile = userPayload().data.user;
+  profile.result.legacy.description = 'quoted "brace }"';
+  h.respond(() => new Response("<script>const p=" + JSON.stringify({ user_result_by_screen_name: profile }) + "</script>", {
+    headers: { "content-type": "text/html; charset=utf-8" }
+  }));
+  h.send("LOOKUP_USER", { requestId: "page", handle: "Alice" });
+  const resolved = await result(h, "page");
+  assert.equal(resolved.user.bio, profile.result.legacy.description);
+  assert.equal(h.calls.at(-1).url, "https://x.com/Alice");
+  assert.equal(h.calls.at(-1).init.headers.authorization, undefined);
+  h.send("LOOKUP_USER", { requestId: "wrong", handle: "bob" });
+  assert.equal((await result(h, "wrong")).halt, true);
+});
+
+test("no fallback request follows a platform restriction or expired login", async () => {
+  for (const status of [401, 403, 429]) {
+    const h = hookHarness();
+    await h.prime();
+    h.respond(() => new Response("{}", { status, headers: { "retry-after": "90" } }));
+    h.send("LOOKUP_USER", { requestId: "stop", handle: "alice" });
+    const blocked = await result(h, "stop");
+    assert.equal(blocked.halt, true);
+    assert.equal(blocked.retryAfterMs, 90000);
+    assert.equal(h.calls.length, 2);
+    if (status === 401) assert.ok(h.messages.some(m => m.kind === "X_SESSION_READY" && !m.ready));
+  }
 });
